@@ -10,6 +10,7 @@ use layerfs_content::object::inode_leaf::InodeKind;
 use layerfs_vfs::{
     ports::mount::{Fence, ServiceError},
     requests::{DirectoryStep, DirectoryStream},
+    KernelDirectoryBudget,
 };
 use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt};
 
@@ -32,6 +33,17 @@ impl KernelFilesystem {
         let fence = self.fence.clone();
         let identity = self.identity;
         let request = req.unique().0;
+        let reply_cap = reply.capacity().min(layerfs_overlay::READ_WINDOW);
+        let initial_dots = match offset {
+            0 => 2 * 32,
+            1 => 32,
+            _ => 0,
+        };
+        let initial_budget = KernelDirectoryBudget {
+            bytes: reply_cap.saturating_sub(initial_dots),
+            entry_overhead: 24,
+            align: 8,
+        };
         self.serve(
             permit,
             Box::pin(async move {
@@ -46,15 +58,22 @@ impl KernelFilesystem {
                         .map_err(|error| io::Error::from_raw_os_error(error.code()))?;
                     let services = services.request(&fence)?;
                     Ok::<_, ServiceError>(
-                        DirectoryStream::prepare(
-                            services, mount, request, serial, handle.0, offset, false,
+                        DirectoryStream::prepare_with_budget(
+                            services,
+                            mount,
+                            request,
+                            serial,
+                            handle.0,
+                            offset,
+                            false,
+                            Some(initial_budget),
                         )
                         .await,
                     )
                 }
                 .await;
                 match prepared {
-                    Ok(Ok(stream)) => enumerate(reply, stream, identity, &fence).await,
+                    Ok(Ok(stream)) => enumerate(reply, reply_cap, stream, identity, &fence).await,
                     // An offset from before the handle's last rewind: the
                     // visit recorded nothing and nothing is retained.
                     Ok(Err(failure)) if failure.rewound() => {
@@ -142,6 +161,7 @@ impl KernelFilesystem {
 }
 async fn enumerate(
     mut reply: ReplyDirectory,
+    reply_cap: usize,
     mut stream: DirectoryStream,
     identity: Identity,
     fence: &Fence,
@@ -169,6 +189,11 @@ async fn enumerate(
             return RequestDisposition::Complete;
         }
     }
+    stream.set_budget(KernelDirectoryBudget {
+        bytes: reply_cap.saturating_sub(reply_bytes),
+        entry_overhead: 24,
+        align: 8,
+    });
     loop {
         let batch = match stream.next().await {
             // Nothing is held in the engine after the visits: the reply
