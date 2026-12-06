@@ -393,9 +393,11 @@ regular file the kernel references, every `(parent, name)` it received the
 file under (LOOKUP, a READDIRPLUS entry's own name, CREATE, MKNOD, LINK),
 moves the name on a rename, removes it on an unlink or a rename over it
 (only that name of a hard-linked file) and drops them all on FORGET (overlay
-`kernel/names.rs`); directories keep their retained parents. `ls -l` and
-`find` list through READDIRPLUS, so the kernel references the listed files
-without a LOOKUP, and their names are recorded there. One name uses a compact
+`kernel/names.rs`); directories keep their retained parents. When READDIRPLUS
+is negotiated, `ls -l` and `find` receive entry references directly from
+READDIRPLUS without a separate LOOKUP, and their names are recorded on
+publication; while READDIRPLUS is not negotiated (the default profile above),
+those references arrive through LOOKUP. One name uses a compact
 packed allocation. Multiple aliases use an ordered set keyed by parent and
 raw name, with per-alias edits recorded in the undo journal. Removing all but
 one alias returns the entry to the compact representation. A binding change finds
